@@ -1,0 +1,1506 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parkhaus-Simulation – Ebene 1</title>
+  <style>
+    /* =====================================================================
+     * 1. LAYOUT & DARSTELLUNG (Kein kollabierendes Flexbox-Canvas-Layout)
+     * ===================================================================== */
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b1120;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+
+    /* Fixierter Bühnen-Container oberhalb der 64px hohen Steuerleiste */
+    .stage-container {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 12px;
+      background-color: #0b1120;
+      overflow: hidden;
+    }
+
+    /* Canvas mit fester interner Auflösung (1200x680) und sauberer Skalierung */
+    #simCanvas {
+      display: block;
+      width: auto;
+      height: auto;
+      max-width: 100%;
+      max-height: 100%;
+      aspect-ratio: 1200 / 680;
+      background-color: #111827;
+      border: 2px solid #334155;
+      border-radius: 12px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Fixierte Steuerleiste unten (64px) */
+    .controls-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 64px;
+      background-color: #0f172a;
+      border-top: 1px solid #334155;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 12px;
+      z-index: 10;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid #475569;
+      border-radius: 9px;
+      padding: 9px 14px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      line-height: 1.1;
+      background-color: #1e293b;
+      color: #f8fafc;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.08s ease, box-shadow 0.14s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background-color: #334155;
+      border-color: #64748b;
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background-color: #2563eb;
+      border-color: #3b82f6;
+      min-width: 126px;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background-color: #1d4ed8;
+    }
+
+    .btn-primary.is-running {
+      background-color: #d97706;
+      border-color: #f59e0b;
+    }
+
+    .btn-primary.is-running:hover:not(:disabled) {
+      background-color: #b45309;
+    }
+
+    .btn-staff {
+      background-color: #eab308;
+      border-color: #facc15;
+      color: #0f172a;
+      font-weight: 700;
+    }
+
+    .btn-staff:hover:not(:disabled) {
+      background-color: #facc15;
+    }
+
+    .btn-problem.is-active {
+      background-color: #7c3aed;
+      border-color: #a78bfa;
+      box-shadow: 0 0 12px rgba(167, 139, 250, 0.5);
+    }
+
+    .btn-toggle.is-active {
+      background-color: #0f766e;
+      border-color: #14b8a6;
+    }
+
+    .btn-reset {
+      color: #cbd5e1;
+      border-color: #334155;
+    }
+  </style>
+</head>
+<body>
+  <!-- Bühnen-Container mit Canvas -->
+  <div class="stage-container">
+    <canvas id="simCanvas" width="1200" height="680" aria-label="Parkhaus-Simulation Ebene 1"></canvas>
+  </div>
+
+  <!-- Kompakte Steuerleiste unten (64px) -->
+  <footer class="controls-bar">
+    <button type="button" class="btn btn-primary" id="btnStartPause">Start</button>
+    <button type="button" class="btn" id="btnAddCar">+ 1 Auto</button>
+    <button type="button" class="btn btn-staff" id="btnStaff">Mitarbeiter</button>
+    <button type="button" class="btn btn-problem" id="btnProblem">Problemlösung: Aus</button>
+    <button type="button" class="btn btn-toggle" id="btnSpeed">Tempo: Normal</button>
+    <button type="button" class="btn btn-toggle is-active" id="btnSound">Ton: An</button>
+    <button type="button" class="btn btn-reset" id="btnReset">Reset</button>
+  </footer>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* =====================================================================
+       * 1. KONSTANTEN & EXAKTE GEOMETRIE (1200 x 680)
+       * ===================================================================== */
+      const W = 1200;
+      const H = 680;
+      const TOTAL_SPOTS = 15;
+      const MAX_STUCK_CARS = 5;
+
+      // Obere LED-Anzeigetafel (y = 14 bis y = 102)
+      const BOARD_Y = 14;
+      const BOARD_H = 88;
+      const DISP_LEFT = { x: 220, y: BOARD_Y, w: 320, h: BOARD_H };  // BELEGT: 0 / 15
+      const DISP_MID  = { x: 570, y: BOARD_Y, w: 210, h: BOARD_H };  // EBENE 1
+      const DISP_RIGHT = { x: 810, y: BOARD_Y, w: 210, h: BOARD_H }; // FREI / VOLL
+
+      // Realistisches Parkhaus Ebene 1 (x = 185..1175, y = 122..660)
+      const GARAGE_X = 185;
+      const GARAGE_Y = 122;
+      const GARAGE_W = 990;
+      const GARAGE_H = 538;
+
+      // Einfahrt links (y = 345 bis y = 435 -> Mitte bei y = 390)
+      const ENTRY_TOP = 345;
+      const ENTRY_BOT = 435;
+      const LANE_Y = 390;
+
+      // Parkbuchten: 8 oben (1..8), 7 unten (9..15)
+      const BAY_START_X = 250;
+      const BAY_W = 112;
+      const BAY_H = 132;
+      const TOP_BAY_Y = 136;
+      const BOT_BAY_Y = 514;
+
+      // Personal-Häuschen unten links (x = 20..150, y = 495..640)
+      const BOOTH_X = 20;
+      const BOOTH_Y = 495;
+      const BOOTH_W = 130;
+      const BOOTH_H = 145;
+
+      // Schranke bei x = 175
+      const BARRIER_X = 175;
+      const BARRIER_PIVOT_Y = ENTRY_TOP;
+      const BARRIER_LEN = ENTRY_BOT - ENTRY_TOP; // 90px
+
+      // Modus "Problemlösung": Lichtschranke & Blackbox
+      const BEAM_X = 212;
+      const BEAM_TOP_Y = 335;
+      const BEAM_BOT_Y = 445;
+
+      const BB_X = 65;
+      const BB_Y = 185;
+      const BB_W = 100;
+      const BB_H = 70; // Unterkante bei y = 255, Mitte x = 115
+
+      // Wartepositionen für überzählige Autos im Mittelgang (von rechts nach links)
+      const STUCK_X = [1060, 930, 800, 670, 540];
+
+      // Fahrzeugfarben
+      const CAR_PALETTE = [
+        { body: "#dc2626", dark: "#991b1b" }, // Rot
+        { body: "#2563eb", dark: "#1e40af" }, // Blau
+        { body: "#e2e8f0", dark: "#94a3b8" }, // Silber
+        { body: "#16a34a", dark: "#166534" }, // Grün
+        { body: "#f59e0b", dark: "#b45309" }, // Gelb-Orange
+        { body: "#7c3aed", dark: "#5b21b6" }, // Violett
+        { body: "#0891b2", dark: "#155e75" }, // Petrol
+        { body: "#475569", dark: "#1e293b" }  // Anthrazit
+      ];
+
+      /* =====================================================================
+       * 2. DOM-ELEMENTE & CANVAS-KONTEXT
+       * ===================================================================== */
+      const canvas = document.getElementById("simCanvas");
+      const ctx = canvas.getContext("2d");
+
+      const btnStartPause = document.getElementById("btnStartPause");
+      const btnAddCar = document.getElementById("btnAddCar");
+      const btnStaff = document.getElementById("btnStaff");
+      const btnProblem = document.getElementById("btnProblem");
+      const btnSpeed = document.getElementById("btnSpeed");
+      const btnSound = document.getElementById("btnSound");
+      const btnReset = document.getElementById("btnReset");
+
+      /* =====================================================================
+       * 3. PARKPLÄTZE INITIALISIEREN (1–8 OBEN, 9–15 UNTEN)
+       * ===================================================================== */
+      const SPOTS = [];
+      for (let i = 0; i < 8; i++) {
+        const x = BAY_START_X + i * BAY_W;
+        SPOTS.push({
+          id: i + 1,
+          row: "top",
+          x: x,
+          y: TOP_BAY_Y,
+          cx: x + BAY_W / 2,
+          cy: TOP_BAY_Y + BAY_H / 2 + 6,
+          reserved: false,
+          occupied: false,
+          checkTimer: 0
+        });
+      }
+      for (let i = 0; i < 7; i++) {
+        const x = BAY_START_X + i * BAY_W;
+        SPOTS.push({
+          id: i + 9,
+          row: "bottom",
+          x: x,
+          y: BOT_BAY_Y,
+          cx: x + BAY_W / 2,
+          cy: BOT_BAY_Y + BAY_H / 2 - 6,
+          reserved: false,
+          occupied: false,
+          checkTimer: 0
+        });
+      }
+
+      /* =====================================================================
+       * 4. SIMULATIONSZUSTAND
+       * ===================================================================== */
+      const state = {
+        running: false,
+        spawnTimer: 0,
+        speedMultiplier: 1,
+        soundEnabled: true,
+        problemMode: false,
+
+        displayedCount: 0,
+        isFullDisplayed: false,
+        displayFlash: 0,
+        barrierClosed: 0, // 0 = komplett offen, 1 = komplett geschlossen
+
+        cars: [],
+        stuckSlots: new Array(MAX_STUCK_CARS).fill(false),
+        colorIndex: 0,
+
+        employee: {
+          active: false,
+          x: BOOTH_X + BOOTH_W / 2,
+          y: BOOTH_Y + BOOTH_H / 2,
+          angle: 0,
+          waypoints: [],
+          wpIndex: 0,
+          counted: 0,
+          countedSpots: new Set()
+        },
+
+        // Lichtschranke & Blackbox Effekte
+        beamFlash: 0,
+        blackboxGlow: 0,
+        inPulses: [],  // Gelbe Impulse: Lichtschranke (212, 335) -> Blackbox (115, 255)
+        outPulses: [], // Grüne Impulse: Blackbox (115, 185) -> (115, 58) -> Display (218, 58)
+
+        time: 0,
+        lastTimestamp: 0
+      };
+
+      /* =====================================================================
+       * 5. STATISCHER HINTERGRUND (ASPHALT, MARKIERUNGEN, RADSTOPPER, HÄUSCHEN)
+       * ===================================================================== */
+      const bgCanvas = document.createElement("canvas");
+      bgCanvas.width = W;
+      bgCanvas.height = H;
+      const bCtx = bgCanvas.getContext("2d");
+
+      function drawRoundedRect(c, x, y, w, h, r) {
+        c.beginPath();
+        c.moveTo(x + r, y);
+        c.lineTo(x + w - r, y);
+        c.quadraticCurveTo(x + w, y, x + w, y + r);
+        c.lineTo(x + w, y + h - r);
+        c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        c.lineTo(x + r, y + h);
+        c.quadraticCurveTo(x, y + h, x, y + h - r);
+        c.lineTo(x, y + r);
+        c.quadraticCurveTo(x, y, x + r, y);
+        c.closePath();
+      }
+
+      function drawArrowSymbol(c, x, y) {
+        c.save();
+        c.fillStyle = "rgba(248, 250, 252, 0.22)";
+        c.beginPath();
+        c.moveTo(x - 26, y - 6);
+        c.lineTo(x + 8, y - 6);
+        c.lineTo(x + 8, y - 16);
+        c.lineTo(x + 30, y);
+        c.lineTo(x + 8, y + 16);
+        c.lineTo(x + 8, y + 6);
+        c.lineTo(x - 26, y + 6);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+
+      function buildStaticBackground() {
+        // Gesamthintergrund
+        bCtx.fillStyle = "#111827";
+        bCtx.fillRect(0, 0, W, H);
+
+        // Zufahrtsstraße links (y = 345 bis y = 435)
+        bCtx.fillStyle = "#2b313a";
+        bCtx.fillRect(0, ENTRY_TOP, GARAGE_X + 6, ENTRY_BOT - ENTRY_TOP);
+
+        // Parkhaus-Fläche (x = 185..1175, y = 122..660)
+        bCtx.fillStyle = "#2f3640";
+        bCtx.fillRect(GARAGE_X, GARAGE_Y, GARAGE_W, GARAGE_H);
+
+        // Feine Asphalt-Körnung (deterministisch ohne externe Assets)
+        let seed = 4242;
+        function rand() {
+          seed = (seed * 1664525 + 1013904223) % 4294967296;
+          return seed / 4294967296;
+        }
+        for (let i = 0; i < 4500; i++) {
+          const rx = GARAGE_X + rand() * GARAGE_W;
+          const ry = GARAGE_Y + rand() * GARAGE_H;
+          bCtx.fillStyle = rand() > 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.085)";
+          bCtx.fillRect(rx, ry, 2, 2);
+        }
+
+        // Mittlere Fahrspur
+        bCtx.fillStyle = "rgba(0, 0, 0, 0.14)";
+        bCtx.fillRect(GARAGE_X, ENTRY_TOP - 8, GARAGE_W - 18, (ENTRY_BOT - ENTRY_TOP) + 16);
+
+        // Gestrichelte Mittellinie auf der Zufahrt
+        bCtx.save();
+        bCtx.strokeStyle = "rgba(248, 250, 252, 0.35)";
+        bCtx.lineWidth = 3;
+        bCtx.setLineDash([12, 12]);
+        bCtx.beginPath();
+        bCtx.moveTo(8, LANE_Y);
+        bCtx.lineTo(BARRIER_X - 14, LANE_Y);
+        bCtx.stroke();
+        bCtx.restore();
+
+        // Richtungspfeile im Mittelgang
+        drawArrowSymbol(bCtx, 350, LANE_Y);
+        drawArrowSymbol(bCtx, 660, LANE_Y);
+        drawArrowSymbol(bCtx, 970, LANE_Y);
+
+        // 15 nummerierte Parkplätze mit weißen Linien & gelben Radstoppern
+        bCtx.save();
+        for (let i = 0; i < SPOTS.length; i++) {
+          const s = SPOTS[i];
+
+          // Dezente Stellplatz-Füllung
+          bCtx.fillStyle = "rgba(255, 255, 255, 0.02)";
+          bCtx.fillRect(s.x + 2, s.y + 2, BAY_W - 4, BAY_H - 4);
+
+          // Weiße Parkplatz-Begrenzungslinien
+          bCtx.strokeStyle = "rgba(248, 250, 252, 0.82)";
+          bCtx.lineWidth = 3;
+          bCtx.beginPath();
+          if (s.row === "top") {
+            bCtx.moveTo(s.x, s.y + BAY_H);
+            bCtx.lineTo(s.x, s.y);
+            bCtx.lineTo(s.x + BAY_W, s.y);
+            bCtx.lineTo(s.x + BAY_W, s.y + BAY_H);
+          } else {
+            bCtx.moveTo(s.x, s.y);
+            bCtx.lineTo(s.x, s.y + BAY_H);
+            bCtx.lineTo(s.x + BAY_W, s.y + BAY_H);
+            bCtx.lineTo(s.x + BAY_W, s.y);
+          }
+          bCtx.stroke();
+
+          // Gelber Radstopper
+          const stopperW = 54;
+          const stopperH = 7;
+          const stopperX = s.cx - stopperW / 2;
+          const stopperY = s.row === "top" ? s.y + 11 : s.y + BAY_H - 18;
+          drawRoundedRect(bCtx, stopperX, stopperY, stopperW, stopperH, 3);
+          bCtx.fillStyle = "#eab308";
+          bCtx.fill();
+          bCtx.strokeStyle = "#854d0e";
+          bCtx.lineWidth = 1;
+          bCtx.stroke();
+
+          // Aufgemalte Parkplatz-Nummer
+          bCtx.fillStyle = "rgba(248, 250, 252, 0.44)";
+          bCtx.font = "700 21px -apple-system, BlinkMacSystemFont, sans-serif";
+          bCtx.textAlign = "center";
+          bCtx.textBaseline = "middle";
+          const numY = s.row === "top" ? s.y + 34 : s.y + BAY_H - 34;
+          bCtx.fillText(String(s.id), s.cx, numY);
+        }
+        bCtx.restore();
+
+        // Beton-Umrandung außen herum (mit Einfahrtsöffnung links y = 345..435)
+        bCtx.save();
+        bCtx.fillStyle = "#94a3b8";
+        const wall = 12;
+        // Oben, unten, rechts
+        bCtx.fillRect(GARAGE_X - wall, GARAGE_Y - wall, GARAGE_W + wall * 2, wall);
+        bCtx.fillRect(GARAGE_X - wall, GARAGE_Y + GARAGE_H, GARAGE_W + wall * 2, wall);
+        bCtx.fillRect(GARAGE_X + GARAGE_W, GARAGE_Y - wall, wall, GARAGE_H + wall * 2);
+        // Links oberhalb der Einfahrt
+        bCtx.fillRect(GARAGE_X - wall, GARAGE_Y - wall, wall, ENTRY_TOP - (GARAGE_Y - wall));
+        // Links unterhalb der Einfahrt
+        bCtx.fillRect(GARAGE_X - wall, ENTRY_BOT, wall, (GARAGE_Y + GARAGE_H + wall) - ENTRY_BOT);
+        bCtx.restore();
+
+        // Personal-Häuschen unten links (x = 20..150, y = 495..640)
+        bCtx.save();
+        // Schatten
+        drawRoundedRect(bCtx, BOOTH_X + 5, BOOTH_Y + 6, BOOTH_W, BOOTH_H, 10);
+        bCtx.fillStyle = "rgba(0, 0, 0, 0.45)";
+        bCtx.fill();
+
+        // Gebäude-Körper
+        drawRoundedRect(bCtx, BOOTH_X, BOOTH_Y, BOOTH_W, BOOTH_H, 10);
+        bCtx.fillStyle = "#334155";
+        bCtx.fill();
+        bCtx.strokeStyle = "#94a3b8";
+        bCtx.lineWidth = 2.5;
+        bCtx.stroke();
+
+        // Dach-Kante / Vordach
+        drawRoundedRect(bCtx, BOOTH_X + 6, BOOTH_Y + 6, BOOTH_W - 12, 22, 6);
+        bCtx.fillStyle = "#475569";
+        bCtx.fill();
+
+        // Fensterband
+        bCtx.fillStyle = "#38bdf8";
+        bCtx.fillRect(BOOTH_X + 16, BOOTH_Y + 34, BOOTH_W - 32, 10);
+
+        // Tür auf der rechten Seite (zum Parkhaus hin)
+        bCtx.fillStyle = "#1e293b";
+        bCtx.fillRect(BOOTH_X + BOOTH_W - 10, BOOTH_Y + 56, 10, 34);
+        bCtx.fillStyle = "#facc15";
+        bCtx.beginPath();
+        bCtx.arc(BOOTH_X + BOOTH_W - 6, BOOTH_Y + 73, 2, 0, Math.PI * 2);
+        bCtx.fill();
+
+        // Beschriftung "Personal"
+        bCtx.fillStyle = "#f1f5f9";
+        bCtx.font = "700 15px -apple-system, BlinkMacSystemFont, sans-serif";
+        bCtx.textAlign = "center";
+        bCtx.textBaseline = "middle";
+        bCtx.fillText("Personal", BOOTH_X + BOOTH_W / 2 - 4, BOOTH_Y + 108);
+        bCtx.restore();
+      }
+
+      /* =====================================================================
+       * 6. SYNTHETISCHER ZWEIKLANG-HUPTON (WEB AUDIO API)
+       * ===================================================================== */
+      let audioCtx = null;
+
+      function ensureAudio() {
+        try {
+          if (!audioCtx) {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (AudioContextClass) {
+              audioCtx = new AudioContextClass();
+            }
+          }
+          if (audioCtx && audioCtx.state === "suspended") {
+            audioCtx.resume();
+          }
+        } catch (err) {
+          // Audio blockiert oder nicht unterstützt
+        }
+      }
+
+      function playHonk() {
+        if (!state.soundEnabled) return;
+        try {
+          ensureAudio();
+          if (!audioCtx) return;
+
+          const now = audioCtx.currentTime;
+          const osc1 = audioCtx.createOscillator();
+          const osc2 = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+
+          osc1.type = "sawtooth";
+          osc2.type = "sawtooth";
+          osc1.frequency.setValueAtTime(392, now); // G4
+          osc2.frequency.setValueAtTime(494, now); // H4
+
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.05, now + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+          osc1.connect(gain);
+          osc2.connect(gain);
+          gain.connect(audioCtx.destination);
+
+          osc1.start(now);
+          osc2.start(now);
+          osc1.stop(now + 0.25);
+          osc2.stop(now + 0.25);
+        } catch (err) {
+          // Fehler still abfangen
+        }
+      }
+
+      /* =====================================================================
+       * 7. PFAD-GEOMETRIE FÜR GESCHMEIDIGES FAHREN & EINPARKEN
+       * ===================================================================== */
+      function createPath(points) {
+        const segs = [];
+        let total = 0;
+        for (let i = 0; i < points.length - 1; i++) {
+          const dx = points[i + 1].x - points[i].x;
+          const dy = points[i + 1].y - points[i].y;
+          const len = Math.hypot(dx, dy);
+          if (len > 0.001) {
+            segs.push({
+              x1: points[i].x,
+              y1: points[i].y,
+              x2: points[i + 1].x,
+              y2: points[i + 1].y,
+              len: len,
+              angle: Math.atan2(dy, dx)
+            });
+            total += len;
+          }
+        }
+        return { segs, total };
+      }
+
+      function getPointOnPath(path, dist) {
+        const d = Math.max(0, Math.min(dist, path.total));
+        let acc = 0;
+        for (let i = 0; i < path.segs.length; i++) {
+          const s = path.segs[i];
+          if (d <= acc + s.len || i === path.segs.length - 1) {
+            const t = s.len > 0 ? (d - acc) / s.len : 1;
+            return {
+              x: s.x1 + (s.x2 - s.x1) * t,
+              y: s.y1 + (s.y2 - s.y1) * t,
+              angle: s.angle
+            };
+          }
+          acc += s.len;
+        }
+        return { x: 0, y: LANE_Y, angle: 0 };
+      }
+
+      /* =====================================================================
+       * 8. AUTO-SPAWN & STRIKTE 15-AUTOS-SPERRE IM MODUS "PROBLEMLÖSUNG"
+       * ===================================================================== */
+      function canSpawnCar() {
+        // Wenn VOLL angezeigt wird, ist die Schranke geschlossen
+        if (state.isFullDisplayed) return false;
+
+        // Strikte 15-Autos-Sperre im Modus "Problemlösung":
+        // Niemals mehr als 15 Autos zulassen (inkl. Autos auf Zufahrt & laufende Impulse)
+        if (state.problemMode) {
+          if (state.cars.length >= TOTAL_SPOTS) return false;
+          const pendingPulses = state.inPulses.length + state.outPulses.length;
+          let carsBeforeBeam = 0;
+          for (let i = 0; i < state.cars.length; i++) {
+            if (!state.cars[i].triggeredBeam && state.cars[i].x < BEAM_X) {
+              carsBeforeBeam++;
+            }
+          }
+          if (state.displayedCount + pendingPulses + carsBeforeBeam >= TOTAL_SPOTS) {
+            return false;
+          }
+          if (state.barrierClosed > 0.05) return false;
+        }
+
+        // Sicherheitsabstand an der Einfahrt (verhindert Überlappen bei schnellem Klicken)
+        for (let i = 0; i < state.cars.length; i++) {
+          if (state.cars[i].x < 140 && Math.abs(state.cars[i].y - LANE_Y) < 42) {
+            return false;
+          }
+        }
+
+        // Prüfen, ob noch ein Parkplatz oder ein Stau-Platz im Mittelgang frei ist
+        const hasFreeSpot = SPOTS.some((s) => !s.reserved);
+        const hasFreeStuckSlot = state.stuckSlots.some((used) => !used);
+        return hasFreeSpot || hasFreeStuckSlot;
+      }
+
+      function spawnCar() {
+        if (!canSpawnCar()) return false;
+
+        const freeSpots = SPOTS.filter((s) => !s.reserved);
+        const color = CAR_PALETTE[state.colorIndex % CAR_PALETTE.length];
+        state.colorIndex++;
+
+        if (freeSpots.length > 0) {
+          // Zufälligen freien Parkplatz wählen (etwas bevorzugt vordere/mittlere Plätze)
+          freeSpots.sort((a, b) => a.id - b.id);
+          const pickRange = Math.min(freeSpots.length, 4);
+          const spot = freeSpots[Math.floor(Math.random() * pickRange)];
+          spot.reserved = true;
+
+          const isTop = spot.row === "top";
+          const turnY = isTop ? LANE_Y - 38 : LANE_Y + 38;
+          const path = createPath([
+            { x: -55, y: LANE_Y },
+            { x: spot.cx - 46, y: LANE_Y },
+            { x: spot.cx - 14, y: turnY },
+            { x: spot.cx, y: spot.cy }
+          ]);
+
+          state.cars.push({
+            mode: "parking",
+            spot: spot,
+            color: color,
+            path: path,
+            dist: 0,
+            x: -55,
+            y: LANE_Y,
+            angle: 0,
+            speed: 235,
+            parked: false,
+            braking: false,
+            turnSignal: isTop ? "left" : "right",
+            triggeredBeam: false,
+            honkTimer: 0,
+            honkActive: 0,
+            honkText: "HUP!"
+          });
+          return true;
+        } else {
+          // Alle 15 Plätze voll, aber Schranke noch offen -> Auto bleibt im Mittelgang stehen & hupt
+          const slotIdx = state.stuckSlots.findIndex((used) => !used);
+          if (slotIdx === -1) return false;
+          state.stuckSlots[slotIdx] = true;
+
+          const targetX = STUCK_X[slotIdx];
+          const path = createPath([
+            { x: -55, y: LANE_Y },
+            { x: targetX, y: LANE_Y }
+          ]);
+
+          state.cars.push({
+            mode: "stuck",
+            stuckIndex: slotIdx,
+            color: color,
+            path: path,
+            dist: 0,
+            x: -55,
+            y: LANE_Y,
+            angle: 0,
+            speed: 225,
+            parked: false,
+            braking: false,
+            turnSignal: "hazard",
+            triggeredBeam: false,
+            honkTimer: 0.7 + slotIdx * 0.45,
+            honkActive: 0,
+            honkText: slotIdx % 2 === 0 ? "HUP!" : "MÖP!"
+          });
+          return true;
+        }
+      }
+
+      /* =====================================================================
+       * 9. MITARBEITER-ZÄHLRUNDE
+       * ===================================================================== */
+      function startEmployeeRound() {
+        if (state.employee.active) return;
+
+        const emp = state.employee;
+        emp.active = true;
+        emp.counted = 0;
+        emp.countedSpots.clear();
+        emp.x = BOOTH_X + BOOTH_W;
+        emp.y = BOOTH_Y + 73;
+
+        // Route durch den Mittelgang an allen Parkbuchten entlang und zurück ins Personal-Häuschen
+        emp.waypoints = [
+          { x: 165, y: BOOTH_Y + 73 },
+          { x: 165, y: 458 },
+          { x: 255, y: 458 },
+          { x: 1120, y: 458 },
+          { x: 1120, y: 318 },
+          { x: 255, y: 318 },
+          { x: 165, y: 318 },
+          { x: 165, y: BOOTH_Y + 73 },
+          { x: BOOTH_X + BOOTH_W / 2, y: BOOTH_Y + 73 }
+        ];
+        emp.wpIndex = 0;
+        updateControlsUI();
+      }
+
+      function updateEmployee(dt) {
+        const emp = state.employee;
+        if (!emp.active) return;
+
+        const target = emp.waypoints[emp.wpIndex];
+        const dx = target.x - emp.x;
+        const dy = target.y - emp.y;
+        const dist = Math.hypot(dx, dy);
+        const walkSpeed = 275 * state.speedMultiplier;
+
+        if (dist <= walkSpeed * dt) {
+          emp.x = target.x;
+          emp.y = target.y;
+          emp.wpIndex++;
+
+          // Rückkehr ins Personal-Häuschen -> erst jetzt wird die LED-Anzeige aktualisiert!
+          if (emp.wpIndex >= emp.waypoints.length) {
+            emp.active = false;
+            state.displayedCount = emp.counted;
+            state.displayFlash = 0.95;
+            if (state.displayedCount >= TOTAL_SPOTS) {
+              state.isFullDisplayed = true;
+            }
+            updateControlsUI();
+            return;
+          }
+        } else {
+          emp.angle = Math.atan2(dy, dx);
+          emp.x += (dx / dist) * walkSpeed * dt;
+          emp.y += (dy / dist) * walkSpeed * dt;
+        }
+
+        // Eingeparkte Autos in Reichweite zählen
+        for (let i = 0; i < SPOTS.length; i++) {
+          const s = SPOTS[i];
+          if (s.occupied && !emp.countedSpots.has(s.id)) {
+            if (Math.abs(emp.x - s.cx) < 58 && Math.abs(emp.y - s.cy) < 175) {
+              emp.countedSpots.add(s.id);
+              emp.counted++;
+              s.checkTimer = 1.25;
+            }
+          }
+        }
+      }
+
+      /* =====================================================================
+       * 10. ZEICHENFUNKTIONEN (LED-TAFEL, BLACKBOX, SCHRANKE, AUTOS, MITARBEITER)
+       * ===================================================================== */
+      function drawLedBoard() {
+        // Äußerer Metallrahmen der Anzeigetafel
+        drawRoundedRect(ctx, 204, 8, 832, 100, 12);
+        ctx.fillStyle = "#1e293b";
+        ctx.fill();
+        ctx.strokeStyle = "#475569";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // 1. Links: BELEGT: X / 15 (x = 220..540)
+        drawRoundedRect(ctx, DISP_LEFT.x, DISP_LEFT.y, DISP_LEFT.w, DISP_LEFT.h, 8);
+        ctx.fillStyle = "#090d16";
+        ctx.fill();
+        ctx.strokeStyle = state.displayFlash > 0 ? "#4ade80" : "#334155";
+        ctx.lineWidth = state.displayFlash > 0 ? 3 : 2;
+        ctx.stroke();
+
+        if (state.displayFlash > 0) {
+          ctx.fillStyle = "rgba(74, 222, 128, " + (state.displayFlash * 0.16).toFixed(3) + ")";
+          ctx.fill();
+        }
+
+        ctx.fillStyle = state.displayFlash > 0 ? "#86efac" : "#f59e0b";
+        ctx.font = "700 28px 'Courier New', Courier, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(
+          "BELEGT: " + state.displayedCount + " / " + TOTAL_SPOTS,
+          DISP_LEFT.x + DISP_LEFT.w / 2,
+          DISP_LEFT.y + DISP_LEFT.h / 2 + 1
+        );
+
+        // 2. Mitte: EBENE 1 (x = 570..780)
+        drawRoundedRect(ctx, DISP_MID.x, DISP_MID.y, DISP_MID.w, DISP_MID.h, 8);
+        ctx.fillStyle = "#0f172a";
+        ctx.fill();
+        ctx.strokeStyle = "#334155";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "700 24px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillText(
+          "EBENE 1",
+          DISP_MID.x + DISP_MID.w / 2,
+          DISP_MID.y + DISP_MID.h / 2 + 1
+        );
+
+        // 3. Rechts: FREI / VOLL (x = 810..1020)
+        drawRoundedRect(ctx, DISP_RIGHT.x, DISP_RIGHT.y, DISP_RIGHT.w, DISP_RIGHT.h, 8);
+        ctx.fillStyle = "#090d16";
+        ctx.fill();
+        ctx.strokeStyle = state.isFullDisplayed ? "#ef4444" : "#22c55e";
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.save();
+        ctx.fillStyle = state.isFullDisplayed ? "#ef4444" : "#22c55e";
+        ctx.shadowColor = state.isFullDisplayed ? "rgba(239,68,68,0.65)" : "rgba(34,197,94,0.65)";
+        ctx.shadowBlur = 12;
+        ctx.font = "700 32px 'Courier New', Courier, monospace";
+        ctx.fillText(
+          state.isFullDisplayed ? "VOLL" : "FREI",
+          DISP_RIGHT.x + DISP_RIGHT.w / 2,
+          DISP_RIGHT.y + DISP_RIGHT.h / 2 + 1
+        );
+        ctx.restore();
+      }
+
+      function drawBarrier() {
+        ctx.save();
+        // Schranken-Pfosten oben (175, 345) & Gegenlager unten (175, 435)
+        ctx.fillStyle = "#475569";
+        ctx.fillRect(BARRIER_X - 9, BARRIER_PIVOT_Y - 12, 18, 16);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillRect(BARRIER_X - 6, ENTRY_BOT - 4, 12, 12);
+
+        // Drehpunkt
+        ctx.translate(BARRIER_X, BARRIER_PIVOT_Y);
+        // Offen: -Math.PI / 2 (nach oben geklappt entlang der Wand), Geschlossen: 0 (senkrecht über die Einfahrt)
+        const angle = -Math.PI / 2 * (1 - state.barrierClosed);
+        ctx.rotate(angle);
+
+        // Rot-weiß gestreifter Schrankenbaum
+        const segs = 6;
+        const segH = BARRIER_LEN / segs;
+        for (let i = 0; i < segs; i++) {
+          ctx.fillStyle = i % 2 === 0 ? "#ef4444" : "#f8fafc";
+          ctx.fillRect(-4, i * segH, 8, segH);
+        }
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-4, 0, 8, BARRIER_LEN);
+
+        // Drehgehäuse
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath();
+        ctx.arc(0, 0, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      function drawProblemModeElements() {
+        if (!state.problemMode) return;
+
+        ctx.save();
+
+        // 1. Gelbes Kabel mit Pfeilspitze: Lichtschranke (212, 335) -> Blackbox Unterseite (115, 255)
+        const p1Start = { x: BEAM_X, y: BEAM_TOP_Y };
+        const p1Corner = { x: BEAM_X, y: 295 };
+        const p1Corner2 = { x: BB_X + BB_W / 2, y: 295 };
+        const p1End = { x: BB_X + BB_W / 2, y: BB_Y + BB_H }; // (115, 255)
+
+        ctx.strokeStyle = "#eab308";
+        ctx.lineWidth = 3.5;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(p1Start.x, p1Start.y);
+        ctx.lineTo(p1Corner.x, p1Corner.y);
+        ctx.lineTo(p1Corner2.x, p1Corner2.y);
+        ctx.lineTo(p1End.x, p1End.y + 7);
+        ctx.stroke();
+
+        // Pfeilspitze nach oben an der Unterseite der Blackbox (115, 255)
+        ctx.fillStyle = "#eab308";
+        ctx.beginPath();
+        ctx.moveTo(p1End.x, p1End.y);
+        ctx.lineTo(p1End.x - 6, p1End.y + 10);
+        ctx.lineTo(p1End.x + 6, p1End.y + 10);
+        ctx.closePath();
+        ctx.fill();
+
+        // 2. Ausgangs-Kabel mit deutlicher Pfeilspitze:
+        // Blackbox Oberseite (115, 185) -> (115, 58) -> linke Kante Display "BELEGT: 0 / 15" bei (218, 58)
+        const outStart = { x: BB_X + BB_W / 2, y: BB_Y }; // (115, 185)
+        const outCorner = { x: 115, y: 58 };
+        const outEnd = { x: 218, y: 58 };
+
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(outStart.x, outStart.y);
+        ctx.lineTo(outCorner.x, outCorner.y);
+        ctx.lineTo(outEnd.x - 10, outEnd.y);
+        ctx.stroke();
+
+        // Deutliche Pfeilspitze direkt an (218, 58)
+        ctx.fillStyle = "#22c55e";
+        ctx.beginPath();
+        ctx.moveTo(outEnd.x, outEnd.y);
+        ctx.lineTo(outEnd.x - 13, outEnd.y - 7);
+        ctx.lineTo(outEnd.x - 13, outEnd.y + 7);
+        ctx.closePath();
+        ctx.fill();
+
+        // 3. Rote Lichtschranke bei x = 212 (Sender oben, Empfänger unten, Laserstrahl quer)
+        const beamIntensity = state.beamFlash > 0 ? 1 : 0.65;
+        ctx.strokeStyle = state.beamFlash > 0
+          ? "rgba(254, 202, 202, 0.98)"
+          : "rgba(239, 68, 68, " + beamIntensity + ")";
+        ctx.lineWidth = state.beamFlash > 0 ? 5 : 2.5;
+        ctx.shadowColor = "#ef4444";
+        ctx.shadowBlur = state.beamFlash > 0 ? 18 : 8;
+        ctx.beginPath();
+        ctx.moveTo(BEAM_X, BEAM_TOP_Y + 6);
+        ctx.lineTo(BEAM_X, BEAM_BOT_Y - 6);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // Sender- & Empfängergehäuse
+        ctx.fillStyle = "#dc2626";
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, BEAM_X - 8, BEAM_TOP_Y - 8, 16, 14, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        drawRoundedRect(ctx, BEAM_X - 8, BEAM_BOT_Y - 6, 16, 14, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        // 4. Schwarze Blackbox (x = 65..165, y = 185..255) mit weißem Rand und großem "?"
+        drawRoundedRect(ctx, BB_X + 3, BB_Y + 4, BB_W, BB_H, 10);
+        ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+        ctx.fill();
+
+        drawRoundedRect(ctx, BB_X, BB_Y, BB_W, BB_H, 10);
+        ctx.fillStyle = state.blackboxGlow > 0 ? "#1e1b4b" : "#090d16";
+        ctx.fill();
+        ctx.strokeStyle = state.blackboxGlow > 0 ? "#a78bfa" : "#f8fafc";
+        ctx.lineWidth = state.blackboxGlow > 0 ? 3.5 : 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = state.blackboxGlow > 0 ? "#c4b5fd" : "#f8fafc";
+        ctx.font = "700 38px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("?", BB_X + BB_W / 2, BB_Y + BB_H / 2 + 2);
+
+        // 5. Animierte Signal-Impulse entlang der beiden Leitungen
+        // Gelbe Impulse (Lichtschranke -> Blackbox)
+        const inPath = createPath([p1Start, p1Corner, p1Corner2, p1End]);
+        for (let i = 0; i < state.inPulses.length; i++) {
+          const pt = getPointOnPath(inPath, state.inPulses[i].t * inPath.total);
+          ctx.fillStyle = "#fde047";
+          ctx.shadowColor = "#eab308";
+          ctx.shadowBlur = 12;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+
+        // Grüne Impulse (Blackbox -> Display BELEGT)
+        const outPath = createPath([outStart, outCorner, outEnd]);
+        for (let i = 0; i < state.outPulses.length; i++) {
+          const pt = getPointOnPath(outPath, state.outPulses[i].t * outPath.total);
+          ctx.fillStyle = "#86efac";
+          ctx.shadowColor = "#22c55e";
+          ctx.shadowBlur = 12;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+
+        ctx.restore();
+      }
+
+      function drawCar(car) {
+        const len = 76;
+        const wid = 42;
+        const hw = len / 2;
+        const hh = wid / 2;
+
+        ctx.save();
+        ctx.translate(car.x, car.y);
+        ctx.rotate(car.angle);
+
+        // Schatten
+        drawRoundedRect(ctx, -hw + 3, -hh + 4, len, wid, 9);
+        ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+        ctx.fill();
+
+        // Karosserie
+        drawRoundedRect(ctx, -hw, -hh, len, wid, 9);
+        ctx.fillStyle = car.color.body;
+        ctx.fill();
+        ctx.strokeStyle = car.color.dark;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Front- und Heckscheibe + Dach
+        ctx.fillStyle = "#0f172a";
+        drawRoundedRect(ctx, 4, -hh + 5, 16, wid - 10, 4);
+        ctx.fill();
+
+        drawRoundedRect(ctx, -26, -hh + 6, 11, wid - 12, 3);
+        ctx.fill();
+
+        drawRoundedRect(ctx, -14, -hh + 6, 17, wid - 12, 3);
+        ctx.fillStyle = car.color.dark;
+        ctx.fill();
+
+        // Scheinwerfer (bei geparkten Autos aus, bei aktiven / hupenden Autos an)
+        const headlightsOn = !car.parked || car.honkActive > 0;
+        if (headlightsOn) {
+          ctx.fillStyle = "#fef9c3";
+          ctx.fillRect(hw - 4, -hh + 4, 4, 7);
+          ctx.fillRect(hw - 4, hh - 11, 4, 7);
+
+          // Lichtkegel (extra hell bei Lichthupe)
+          const beamAlpha = car.honkActive > 0 ? 0.34 : 0.14;
+          const beamReach = car.honkActive > 0 ? 68 : 42;
+          const grad = ctx.createLinearGradient(hw, 0, hw + beamReach, 0);
+          grad.addColorStop(0, "rgba(254, 249, 195, " + beamAlpha + ")");
+          grad.addColorStop(1, "rgba(254, 249, 195, 0)");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(hw, -hh + 4);
+          ctx.lineTo(hw + beamReach, -hh - 12);
+          ctx.lineTo(hw + beamReach, hh + 12);
+          ctx.lineTo(hw, hh - 4);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Bremslichter
+        if (car.braking || (car.mode === "stuck" && car.parked)) {
+          ctx.fillStyle = "#ef4444";
+          ctx.shadowColor = "#ef4444";
+          ctx.shadowBlur = 8;
+          ctx.fillRect(-hw, -hh + 4, 3.5, 7);
+          ctx.fillRect(-hw, hh - 11, 3.5, 7);
+          ctx.shadowBlur = 0;
+        }
+
+        // Blinker / Warnblinker
+        const blinkOn = Math.floor(state.time * 5.5) % 2 === 0;
+        if (blinkOn && !car.parked && car.turnSignal) {
+          ctx.fillStyle = "#f97316";
+          if (car.turnSignal === "left") {
+            ctx.fillRect(hw - 6, -hh - 1, 6, 3);
+            ctx.fillRect(-hw, -hh - 1, 6, 3);
+          } else if (car.turnSignal === "right") {
+            ctx.fillRect(hw - 6, hh - 2, 6, 3);
+            ctx.fillRect(-hw, hh - 2, 6, 3);
+          }
+        }
+        if (blinkOn && car.mode === "stuck" && car.parked) {
+          ctx.fillStyle = "#f97316";
+          ctx.fillRect(hw - 6, -hh - 1, 6, 3);
+          ctx.fillRect(-hw, -hh - 1, 6, 3);
+          ctx.fillRect(hw - 6, hh - 2, 6, 3);
+          ctx.fillRect(-hw, hh - 2, 6, 3);
+        }
+
+        ctx.restore();
+
+        // Hup-Sprechblase & Schallwellen bei wartenden Autos im Mittelgang
+        if (car.honkActive > 0) {
+          ctx.save();
+          // Schallwellen vor der Motorhaube
+          ctx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+          ctx.lineWidth = 2.5;
+          for (let r = 1; r <= 2; r++) {
+            ctx.beginPath();
+            ctx.arc(car.x + 42, car.y, 10 + r * 9, -0.55, 0.55);
+            ctx.stroke();
+          }
+
+          // Sprechblase ("HUP!" / "MÖP!")
+          const bx = car.x;
+          const by = car.y - 44;
+          drawRoundedRect(ctx, bx - 30, by - 14, 60, 24, 7);
+          ctx.fillStyle = "#fef08a";
+          ctx.fill();
+          ctx.strokeStyle = "#ca8a04";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = "#713f12";
+          ctx.font = "800 13px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(car.honkText, bx, by - 1);
+          ctx.restore();
+        }
+      }
+
+      function drawEmployee() {
+        const emp = state.employee;
+        if (!emp.active) return;
+
+        ctx.save();
+        ctx.translate(emp.x, emp.y);
+
+        // Schatten
+        ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+        ctx.beginPath();
+        ctx.arc(2, 3, 14, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Körper mit neongelber Warnweste
+        ctx.fillStyle = "#eab308";
+        ctx.beginPath();
+        ctx.arc(0, 0, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Klemmbrett
+        ctx.fillStyle = "#92400e";
+        ctx.fillRect(8, -7, 8, 12);
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(9, -5, 6, 8);
+
+        // Kopf
+        ctx.fillStyle = "#fed7aa";
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Sichtbarer Zähler über dem Kopf
+        drawRoundedRect(ctx, -20, -34, 40, 20, 6);
+        ctx.fillStyle = "#0f172a";
+        ctx.fill();
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.fillStyle = "#facc15";
+        ctx.font = "700 13px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(emp.counted), 0, -24);
+
+        ctx.restore();
+      }
+
+      function drawSpotChecks() {
+        for (let i = 0; i < SPOTS.length; i++) {
+          const s = SPOTS[i];
+          if (s.checkTimer > 0) {
+            ctx.save();
+            const alpha = Math.min(1, s.checkTimer);
+            ctx.fillStyle = "rgba(34, 197, 94, " + alpha + ")";
+            ctx.beginPath();
+            ctx.arc(s.cx, s.cy, 13, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(s.cx - 6, s.cy);
+            ctx.lineTo(s.cx - 1, s.cy + 5);
+            ctx.lineTo(s.cx + 7, s.cy - 5);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      /* =====================================================================
+       * 11. SIMULATIONSSCHRITT (UPDATE)
+       * ===================================================================== */
+      function update(dt) {
+        state.time += dt;
+
+        if (state.displayFlash > 0) {
+          state.displayFlash = Math.max(0, state.displayFlash - dt * 1.8);
+        }
+        if (state.beamFlash > 0) {
+          state.beamFlash = Math.max(0, state.beamFlash - dt * 4.5);
+        }
+        if (state.blackboxGlow > 0) {
+          state.blackboxGlow = Math.max(0, state.blackboxGlow - dt * 4.5);
+        }
+
+        // Schranken-Steuerung:
+        // Schließt sofort bei VOLL oder im Modus "Problemlösung", sobald das 15. Auto die Lichtschranke passiert hat
+        const pendingPulses = state.inPulses.length + state.outPulses.length;
+        const shouldCloseBarrier =
+          state.isFullDisplayed ||
+          (state.problemMode && state.displayedCount + pendingPulses >= TOTAL_SPOTS);
+
+        const targetBarrier = shouldCloseBarrier ? 1 : 0;
+        if (state.barrierClosed < targetBarrier) {
+          state.barrierClosed = Math.min(1, state.barrierClosed + dt * 6.5);
+        } else if (state.barrierClosed > targetBarrier) {
+          state.barrierClosed = Math.max(0, state.barrierClosed - dt * 5.0);
+        }
+
+        // Automatisches Einfahren von Autos
+        if (state.running && !shouldCloseBarrier) {
+          state.spawnTimer -= dt * state.speedMultiplier;
+          if (state.spawnTimer <= 0) {
+            spawnCar();
+            state.spawnTimer = 1.55;
+          }
+        }
+
+        // Autos bewegen & Lichtschranke bei x = 212 auslösen
+        for (let i = 0; i < state.cars.length; i++) {
+          const car = state.cars[i];
+
+          if (car.honkActive > 0) {
+            car.honkActive = Math.max(0, car.honkActive - dt);
+          }
+
+          if (!car.parked) {
+            const remaining = car.path.total - car.dist;
+            const factor = remaining < 65 ? Math.max(0.28, remaining / 65) : 1;
+            car.braking = remaining < 55;
+            car.dist += car.speed * factor * dt * state.speedMultiplier;
+
+            if (car.dist >= car.path.total) {
+              car.dist = car.path.total;
+              car.parked = true;
+              car.braking = false;
+              if (car.mode === "parking" && car.spot) {
+                car.spot.occupied = true;
+                car.angle = car.spot.row === "top" ? -Math.PI / 2 : Math.PI / 2;
+              } else {
+                car.angle = 0;
+              }
+            }
+
+            const pos = getPointOnPath(car.path, car.dist);
+            car.x = pos.x;
+            if (!car.parked) {
+              car.y = pos.y;
+              car.angle = pos.angle;
+            } else if (car.mode === "parking" && car.spot) {
+              car.x = car.spot.cx;
+              car.y = car.spot.cy;
+            }
+
+            // Lichtschranke bei x = 212 durchbrochen
+            if (!car.triggeredBeam && car.x >= BEAM_X) {
+              car.triggeredBeam = true;
+              if (state.problemMode) {
+                state.beamFlash = 0.9;
+                state.inPulses.push({ t: 0 });
+              }
+            }
+          } else if (car.mode === "stuck") {
+            // Wartende Autos im Mittelgang hupen regelmäßig
+            car.honkTimer -= dt * state.speedMultiplier;
+            if (car.honkTimer <= 0) {
+              car.honkTimer = 2.6 + Math.random() * 1.4;
+              car.honkActive = 0.85;
+              playHonk();
+            }
+          }
+        }
+
+        // Schnelle gelbe Impulse: Lichtschranke -> Blackbox (Dauer exakt 0,16 s)
+        for (let i = state.inPulses.length - 1; i >= 0; i--) {
+          state.inPulses[i].t += dt / 0.16;
+          if (state.inPulses[i].t >= 1) {
+            state.inPulses.splice(i, 1);
+            state.blackboxGlow = 0.85;
+            state.outPulses.push({ t: 0 });
+          }
+        }
+
+        // Schnelle grüne Impulse: Blackbox -> Display "BELEGT: X / 15" (Dauer exakt 0,16 s)
+        for (let i = state.outPulses.length - 1; i >= 0; i--) {
+          state.outPulses[i].t += dt / 0.16;
+          if (state.outPulses[i].t >= 1) {
+            state.outPulses.splice(i, 1);
+            if (state.displayedCount < TOTAL_SPOTS) {
+              state.displayedCount++;
+              state.displayFlash = 0.95;
+              if (state.displayedCount >= TOTAL_SPOTS) {
+                state.isFullDisplayed = true;
+              }
+            }
+          }
+        }
+
+        // Häkchen-Timer an den Stellplätzen
+        for (let i = 0; i < SPOTS.length; i++) {
+          if (SPOTS[i].checkTimer > 0) {
+            SPOTS[i].checkTimer = Math.max(0, SPOTS[i].checkTimer - dt);
+          }
+        }
+
+        updateEmployee(dt);
+        updateControlsUI();
+      }
+
+      /* =====================================================================
+       * 12. HAUPT-RENDER-FUNKTION (SOFORT SYNCHRON AUFRUFBAR)
+       * ===================================================================== */
+      function render() {
+        ctx.clearRect(0, 0, W, H);
+        ctx.drawImage(bgCanvas, 0, 0);
+
+        drawLedBoard();
+        drawBarrier();
+        drawProblemModeElements();
+
+        for (let i = 0; i < state.cars.length; i++) {
+          drawCar(state.cars[i]);
+        }
+
+        drawSpotChecks();
+        drawEmployee();
+      }
+
+      function loop(timestamp) {
+        if (!state.lastTimestamp) state.lastTimestamp = timestamp;
+        const dt = Math.min(0.05, (timestamp - state.lastTimestamp) / 1000);
+        state.lastTimestamp = timestamp;
+
+        update(dt);
+        render();
+        requestAnimationFrame(loop);
+      }
+
+      /* =====================================================================
+       * 13. BUTTON-STEUERUNG & RESET
+       * ===================================================================== */
+      function updateControlsUI() {
+        btnStartPause.textContent = state.running ? "Pause" : "Start";
+        btnStartPause.classList.toggle("is-running", state.running);
+
+        btnAddCar.disabled = !canSpawnCar();
+        btnStaff.disabled = state.employee.active;
+
+        btnProblem.textContent = state.problemMode ? "Problemlösung: An" : "Problemlösung: Aus";
+        btnProblem.classList.toggle("is-active", state.problemMode);
+
+        btnSpeed.textContent = state.speedMultiplier > 1 ? "Tempo: Schnell" : "Tempo: Normal";
+        btnSpeed.classList.toggle("is-active", state.speedMultiplier > 1);
+
+        btnSound.textContent = state.soundEnabled ? "Ton: An" : "Ton: Aus";
+        btnSound.classList.toggle("is-active", state.soundEnabled);
+      }
+
+      function resetSimulation() {
+        state.running = false;
+        state.spawnTimer = 0;
+        state.displayedCount = 0;
+        state.isFullDisplayed = false;
+        state.displayFlash = 0;
+        state.barrierClosed = 0;
+
+        state.cars = [];
+        state.stuckSlots.fill(false);
+
+        for (let i = 0; i < SPOTS.length; i++) {
+          SPOTS[i].reserved = false;
+          SPOTS[i].occupied = false;
+          SPOTS[i].checkTimer = 0;
+        }
+
+        state.employee.active = false;
+        state.employee.x = BOOTH_X + BOOTH_W / 2;
+        state.employee.y = BOOTH_Y + BOOTH_H / 2;
+        state.employee.counted = 0;
+        state.employee.countedSpots.clear();
+
+        state.beamFlash = 0;
+        state.blackboxGlow = 0;
+        state.inPulses = [];
+        state.outPulses = [];
+
+        updateControlsUI();
+        render();
+      }
+
+      btnStartPause.addEventListener("click", function () {
+        ensureAudio();
+        state.running = !state.running;
+        if (state.running && state.spawnTimer <= 0) {
+          spawnCar();
+          state.spawnTimer = 1.55;
+        }
+        updateControlsUI();
+      });
+
+      btnAddCar.addEventListener("click", function () {
+        ensureAudio();
+        spawnCar();
+        updateControlsUI();
+      });
+
+      btnStaff.addEventListener("click", function () {
+        ensureAudio();
+        startEmployeeRound();
+      });
+
+      btnProblem.addEventListener("click", function () {
+        ensureAudio();
+        state.problemMode = !state.problemMode;
+
+        // Beim Einschalten von "Problemlösung" den aktuellen Belegungsstand übernehmen,
+        // damit auch ein laufender Betrieb sauber weitergezählt wird
+        if (state.problemMode) {
+          const totalActiveCars = Math.min(TOTAL_SPOTS, state.cars.length);
+          state.displayedCount = totalActiveCars;
+          state.inPulses = [];
+          state.outPulses = [];
+          if (state.displayedCount >= TOTAL_SPOTS) {
+            state.isFullDisplayed = true;
+          }
+        }
+        updateControlsUI();
+        render();
+      });
+
+      btnSpeed.addEventListener("click", function () {
+        state.speedMultiplier = state.speedMultiplier === 1 ? 2.2 : 1;
+        updateControlsUI();
+      });
+
+      btnSound.addEventListener("click", function () {
+        state.soundEnabled = !state.soundEnabled;
+        if (state.soundEnabled) ensureAudio();
+        updateControlsUI();
+      });
+
+      btnReset.addEventListener("click", function () {
+        resetSimulation();
+      });
+
+      /* =====================================================================
+       * 14. SOFORTIGER START (SYNCHRONER ERSTER FRAME + ANIMATION LOOP)
+       * ===================================================================== */
+      buildStaticBackground();
+      updateControlsUI();
+      render();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
